@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aviary Environment</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <p class="location">AVIARY / RASPBERRY PI 5</p>
+        <h1>Environment</h1>
+        <p id="status" role="status">Loading telemetry…</p>
+      </div>
+      <div class="controls">
+        <div class="source-control"><span>Source</span><p id="source" class="source-name">DHT11</p></div>
+        <label>Range <select id="range"><option value="1">Last hour</option><option value="6">Last 6 hours</option><option value="24">Last 24 hours</option></select></label>
+      </div>
+    </header>
+
+    <section class="measurements" aria-label="Latest valid readings">
+      <article class="temperature">
+        <h2>Temperature</h2>
+        <p class="value"><span id="temp">—</span><small> °C</small></p>
+        <canvas id="temp-chart" role="img" aria-label="Temperature over time"></canvas>
+        <p class="time-range"></p>
+      </article>
+      <article class="humidity">
+        <h2>Relative humidity</h2>
+        <p class="value"><span id="humidity">—</span><small> %</small></p>
+        <canvas id="humidity-chart" role="img" aria-label="Relative humidity over time"></canvas>
+        <p class="time-range"></p>
+      </article>
+    </section>
+
+    <section class="history" aria-labelledby="history-heading">
+      <h2 id="history-heading">Alert history</h2>
+      <p id="active"></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Time</th><th scope="col">Condition</th><th scope="col">State</th></tr></thead>
+          <tbody id="alerts"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="history" aria-labelledby="readings-heading">
+      <h2 id="readings-heading">Reading history</h2>
+      <div class="table-wrap">
+        <table aria-labelledby="readings-heading">
+          <thead>
+            <tr><th scope="col">Time</th><th scope="col">Temperature (°C)</th><th scope="col">Relative humidity (%)</th></tr>
+          </thead>
+          <tbody id="readings">
+            <tr><td colspan="3">Loading readings…</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="reading-pages" aria-label="Reading history pages" hidden>
+        <p id="reading-count" role="status"></p>
+        <div>
+          <button id="newer-readings" type="button" disabled>Newer</button>
+          <button id="older-readings" type="button" disabled>Older</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

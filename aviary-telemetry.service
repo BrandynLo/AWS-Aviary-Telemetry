@@ -1,0 +1,12 @@
+[Unit]
+Description=Aviary environmental telemetry publisher
+
+[Service]
+WorkingDirectory=%h/aviary-telemetry
+EnvironmentFile=%h/aviary-telemetry/publisher.env
+ExecStart=%h/aviary-telemetry/.venv/bin/python publisher.py --source ${TELEMETRY_SOURCE} --interval 60 --endpoint ${IOT_ENDPOINT} --device-id ${IOT_DEVICE} --ca certs/AmazonRootCA1.pem --cert certs/device.pem --key certs/device.key
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

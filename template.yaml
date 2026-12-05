@@ -1,0 +1,219 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Aviary environmental telemetry, readings, alerts, and monitoring
+Parameters:
+  DeviceId:
+    Type: String
+    Default: aviary-environment
+    AllowedPattern: '[A-Za-z0-9_-]{1,64}'
+  RuleName:
+    Type: String
+    Default: aviary_environment_ingest
+    AllowedPattern: '[A-Za-z0-9_]{1,128}'
+  WatchSource:
+    Type: String
+    Default: simulated
+    AllowedValues: [simulated, dht11, dht22]
+  AlertEmail:
+    Type: String
+    Default: ''
+Conditions:
+  HasEmail: !Not [!Equals [!Ref AlertEmail, '']]
+Globals:
+  Function:
+    Runtime: python3.12
+    CodeUri: backend/
+    Timeout: 20
+    MemorySize: 128
+Resources:
+  Device:
+    Type: AWS::IoT::Thing
+    Properties:
+      ThingName: !Ref DeviceId
+  DevicePolicy:
+    Type: AWS::IoT::Policy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: iot:Connect
+            Resource: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:client/${DeviceId}'
+            Condition:
+              Bool:
+                'iot:Connection.Thing.IsAttached': 'true'
+          - Effect: Allow
+            Action: iot:Publish
+            Resource: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/aviary/${DeviceId}/telemetry'
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      StreamSpecification:
+        StreamViewType: NEW_IMAGE
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+  Alerts:
+    Type: AWS::SNS::Topic
+  AlarmTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref Alerts]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref Alerts
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref AWS::AccountId
+              ArnEquals:
+                'aws:SourceArn': !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AWS::StackName}-pipeline-errors'
+  Email:
+    Type: AWS::SNS::Subscription
+    Condition: HasEmail
+    Properties:
+      TopicArn: !Ref Alerts
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+  Ingest:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: cloud.ingest
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref Table
+          WATCH_SOURCE: !Ref WatchSource
+          TEMP_MIN: '5'
+          TEMP_MAX: '35'
+          HUMIDITY_MIN: '25'
+          HUMIDITY_MAX: '80'
+          FAILURE_COUNT: '3'
+          STALE_SECONDS: '300'
+      Events:
+        StaleWatch:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 minute)
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt Table.Arn
+  IoTPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref Ingest
+      Principal: iot.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${RuleName}'
+  IoTRule:
+    Type: AWS::IoT::TopicRule
+    DependsOn: IoTPermission
+    Properties:
+      RuleName: !Ref RuleName
+      TopicRulePayload:
+        AwsIotSqlVersion: '2016-03-23'
+        RuleDisabled: false
+        Sql: !Sub "SELECT source, observed_at, status, temperature_c, humidity_pct FROM 'aviary/${DeviceId}/telemetry'"
+        Actions:
+          - Lambda:
+              FunctionArn: !GetAtt Ingest.Arn
+  Notify:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: cloud.notify
+      Environment:
+        Variables:
+          ALERT_TOPIC: !Ref Alerts
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:DescribeStream, dynamodb:GetRecords, dynamodb:GetShardIterator]
+              Resource: !GetAtt Table.StreamArn
+            - Effect: Allow
+              Action: dynamodb:ListStreams
+              Resource: '*'
+            - Effect: Allow
+              Action: sns:Publish
+              Resource: !Ref Alerts
+      Events:
+        NewAlert:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt Table.StreamArn
+            StartingPosition: TRIM_HORIZON
+            BatchSize: 1
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"dynamodb":{"NewImage":{"sk":{"S":[{"prefix":"A#"}]}}}}'
+  IngestLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${Ingest}'
+      RetentionInDays: 14
+  NotifyLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${Notify}'
+      RetentionInDays: 14
+  PipelineErrors:
+    Type: AWS::CloudWatch::Alarm
+    DependsOn: AlarmTopicPolicy
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-pipeline-errors'
+      AlarmDescription: Environmental telemetry or SNS delivery Lambda raised an error
+      AlarmActions: [!Ref Alerts]
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      EvaluationPeriods: 1
+      Threshold: 1
+      TreatMissingData: notBreaching
+      Metrics:
+        - Id: total
+          Expression: ingest + notify
+        - Id: ingest
+          ReturnData: false
+          MetricStat:
+            Period: 60
+            Stat: Sum
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions:
+                - Name: FunctionName
+                  Value: !Ref Ingest
+        - Id: notify
+          ReturnData: false
+          MetricStat:
+            Period: 60
+            Stat: Sum
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions:
+                - Name: FunctionName
+                  Value: !Ref Notify
+Outputs:
+  DeviceId:
+    Value: !Ref DeviceId
+  DevicePolicy:
+    Value: !Ref DevicePolicy
+  MqttTopic:
+    Value: !Sub 'aviary/${DeviceId}/telemetry'
+  TableName:
+    Value: !Ref Table
+  TableArn:
+    Value: !GetAtt Table.Arn
+  AlertsTopic:
+    Value: !Ref Alerts
