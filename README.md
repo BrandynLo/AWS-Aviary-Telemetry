@@ -290,6 +290,68 @@ I tested the missing-telemetry alert by stopping the publisher. Once the Pi star
 
 Thresholds are set in [`template.yaml`](template.yaml). Readings and alert records are eligible for DynamoDB expiration after 30 days.
 
+## AWS cost expectations
+
+At one reading per minute, a single Pi sends **43,200 readings in 30 days**. This estimate uses public on-demand prices in `us-east-1` before credits or free allowances.
+
+| Usage over 30 days | Estimated cost |
+| --- | ---: |
+| IoT Core messaging, connectivity, and one rule with one action per reading | **$0.06** |
+| DynamoDB writes for the reading and state items in each transaction | **$0.11** |
+
+The DynamoDB estimate assumes two items of up to 1 KB per reading. Table reads, extra alert writes, storage, Lambda, CloudWatch, SNS, and the SAM deployment bucket are separate. Lambda's standard DynamoDB Streams trigger can poll the stream without a separate Streams read charge.
+
+When the Pi is off, it stops publishing readings. The EventBridge rule still invokes Lambda every minute until I pause it. I pause the rule during planned downtime to avoid missing-telemetry emails. The CloudWatch alarm, retained logs, table storage, and deployment artifacts can still incur charges. For the actual amount, check **AWS Billing and Cost Management → Bills**.
+
+[AWS IoT Core pricing](https://aws.amazon.com/iot-core/pricing/) · [DynamoDB pricing](https://aws.amazon.com/dynamodb/pricing/) · [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/)
+
+### Pause and restore email alerts during planned downtime
+
+Run these commands in Windows PowerShell using the AWS profile and Region you deployed with. Aviary has two paths for downtime-related email. EventBridge runs the missing-telemetry check, and CloudWatch sends a separate email when either Lambda reports an error.
+
+**Find the watchdog rule.** Run this in each new PowerShell session before pausing or restoring alerts.
+
+```powershell
+$awsArgs = @('--profile', 'aviary', '--region', 'us-east-1')
+$stack = 'aviary-telemetry'
+$alarm = "${stack}-pipeline-errors"
+
+$rule = aws cloudformation list-stack-resources --stack-name $stack @awsArgs `
+  --query "StackResourceSummaries[?ResourceType=='AWS::Events::Rule' && contains(LogicalResourceId, 'StaleWatch')].PhysicalResourceId | [0]" `
+  --output text
+
+if ($LASTEXITCODE -ne 0 -or -not $rule -or $rule -eq 'None') {
+    throw 'Could not find the Aviary watchdog rule.'
+}
+```
+
+**Pause before powering down the Pi.** CloudWatch continues to evaluate the alarm with its email action muted. The SNS subscription stays in place, so incoming readings can still trigger sensor alerts while the publisher is running.
+
+```powershell
+aws cloudwatch disable-alarm-actions --alarm-names $alarm @awsArgs
+if ($LASTEXITCODE -ne 0) { throw 'Could not mute the pipeline alarm.' }
+
+aws events disable-rule --name $rule @awsArgs
+if ($LASTEXITCODE -ne 0) { throw 'Could not pause the watchdog.' }
+```
+
+**Restore after boot.** Wait until a fresh reading appears in the dashboard, then turn both back on.
+
+```powershell
+aws events enable-rule --name $rule @awsArgs
+if ($LASTEXITCODE -ne 0) { throw 'Could not resume the watchdog.' }
+
+aws cloudwatch enable-alarm-actions --alarm-names $alarm @awsArgs
+if ($LASTEXITCODE -ne 0) { throw 'Could not restore the pipeline alarm actions.' }
+```
+
+**Check the state after either change.** The commands below should show `False` and `DISABLED` when paused, or `True` and `ENABLED` when restored.
+
+```powershell
+aws cloudwatch describe-alarms --alarm-names $alarm @awsArgs --query 'MetricAlarms[0].ActionsEnabled' --output text
+aws events describe-rule --name $rule @awsArgs --query 'State' --output text
+```
+
 ## Where the code lives
 
 | File | What it does |
